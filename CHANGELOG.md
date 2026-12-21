@@ -10,6 +10,12 @@ The 0.4.1 engine source is bundled in Python 0.1.0a2. Rust crates and native
 CLI archives have a separate release process; this section is not a Rust
 publication announcement.
 
+### Added
+- `CryptoAddressRecognizer` detects Nano (XNO) addresses: `nano_` or legacy
+  `xrb_` followed by 60 characters of Nano's base32 alphabet, first character
+  `1` or `3`. `xno` is added as a context word (`nano` is not: the
+  context window includes the match, so every `nano_` address would boost itself).
+
 ### Fixed
 - Raw-text email findings preserve paired surrounding single quotes during
   masking and sanitization, including percent-encoded URL query values.
