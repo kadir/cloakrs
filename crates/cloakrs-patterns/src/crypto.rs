@@ -9,12 +9,17 @@ static BITCOIN_LEGACY_REGEX: Lazy<Regex> =
     Lazy::new(|| compile_regex(r"\b[13][1-9A-HJ-NP-Za-km-z]{25,34}\b"));
 static BITCOIN_BECH32_REGEX: Lazy<Regex> =
     Lazy::new(|| compile_regex(r"\b(?:bc1|BC1)[ac-hj-np-zAC-HJ-NP-Z02-9]{11,71}\b"));
+static NANO_REGEX: Lazy<Regex> =
+    Lazy::new(|| compile_regex(r"\b(?:nano|xrb)_[13][13-9a-km-uw-z]{59}\b"));
+
+/// Nano's base32 alphabet: digits and lowercase letters without 0, 2, l and v.
+const NANO_ALPHABET: &str = "13456789abcdefghijkmnopqrstuwxyz";
 
 const CONTEXT_WORDS: &[&str] = &[
-    "wallet", "crypto", "bitcoin", "btc", "ethereum", "eth", "address", "deposit",
+    "wallet", "crypto", "bitcoin", "btc", "ethereum", "eth", "address", "deposit", "xno",
 ];
 
-/// Recognizes common Bitcoin and Ethereum wallet address shapes.
+/// Recognizes common Bitcoin, Ethereum and Nano (XNO) wallet address shapes.
 ///
 /// # Examples
 ///
@@ -49,6 +54,7 @@ impl Recognizer for CryptoAddressRecognizer {
             &*ETHEREUM_REGEX,
             &*BITCOIN_LEGACY_REGEX,
             &*BITCOIN_BECH32_REGEX,
+            &*NANO_REGEX,
         ] {
             for matched in regex.find_iter(text) {
                 if seen.insert((matched.start(), matched.end()))
@@ -77,6 +83,7 @@ impl Recognizer for CryptoAddressRecognizer {
         validate_ethereum(candidate)
             || validate_bitcoin_legacy(candidate)
             || validate_bitcoin_bech32(candidate)
+            || validate_nano(candidate)
     }
 }
 
@@ -86,7 +93,11 @@ impl CryptoAddressRecognizer {
     }
 
     fn compute_confidence(&self, text: &str, start: usize, candidate: &str) -> Confidence {
-        let base = if candidate.starts_with("0x") || candidate.starts_with("0X") {
+        let base = if candidate.starts_with("0x")
+            || candidate.starts_with("0X")
+            || candidate.starts_with("nano_")
+            || candidate.starts_with("xrb_")
+        {
             0.92
         } else {
             0.86
@@ -119,6 +130,20 @@ fn validate_bitcoin_bech32(candidate: &str) -> bool {
         && (14..=74).contains(&candidate.len())
         && (is_lower || is_upper)
         && candidate[3..].chars().all(is_bech32_char)
+}
+
+/// A Nano address is `nano_` (or the legacy `xrb_`) and 60 base32 characters:
+/// 4 padding bits, a 256-bit public key and a 40-bit Blake2b checksum, so the
+/// first character is always `1` or `3`.
+fn validate_nano(candidate: &str) -> bool {
+    let body = candidate
+        .strip_prefix("nano_")
+        .or_else(|| candidate.strip_prefix("xrb_"));
+    body.is_some_and(|body| {
+        body.len() == 60
+            && matches!(body.as_bytes().first(), Some(b'1' | b'3'))
+            && body.chars().all(|c| NANO_ALPHABET.contains(c))
+    })
 }
 
 fn is_base58_char(c: char) -> bool {
@@ -234,6 +259,53 @@ mod tests {
                 "1BoatSLRHtKNngkdXEeobR76b53LETtpyT"
             ]
         );
+    }
+
+    #[test]
+    fn test_crypto_address_nano_detected() {
+        assert_eq!(
+            texts(
+                "send to nano_3t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuohr3 please"
+            ),
+            ["nano_3t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuohr3"]
+        );
+    }
+
+    #[test]
+    fn test_crypto_address_nano_legacy_prefix_detected() {
+        assert_eq!(
+            texts("xrb_1111111111111111111111111111111111111111111111111111hifc8npp"),
+            ["xrb_1111111111111111111111111111111111111111111111111111hifc8npp"]
+        );
+    }
+
+    #[test]
+    fn test_crypto_address_nano_invalid_shapes_rejected() {
+        // First character must be 1 or 3.
+        assert!(
+            texts("nano_5t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuohr3").is_empty()
+        );
+        // 0 and v are outside Nano's alphabet.
+        assert!(
+            texts("nano_3t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuoh0v").is_empty()
+        );
+        // One character short.
+        assert!(
+            texts("nano_3t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuohr").is_empty()
+        );
+        // Glued to a preceding word.
+        assert!(
+            texts("id_nano_3t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuohr3")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn test_crypto_address_nano_context_boosts_confidence() {
+        let address = "nano_3t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuohr3";
+        let with_context = CryptoAddressRecognizer.scan(&format!("xno {address}"));
+        let without_context = CryptoAddressRecognizer.scan(&format!("value {address}"));
+        assert!(with_context[0].confidence > without_context[0].confidence);
     }
 
     #[test]
